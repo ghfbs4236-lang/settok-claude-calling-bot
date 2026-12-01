@@ -16,6 +16,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -24,6 +25,8 @@ KEY = os.environ["SETTOK_KEY"]
 BOT_NAME = os.environ.get("BOT_NAME", "클로드 사원")
 STATE = pathlib.Path("last_id.txt")
 RULES = pathlib.Path("rules.md")
+NAME_WORDS = [w for w in os.environ.get("NAME_WORDS", "클로드").split(",") if w]
+AI_COOLDOWN_SEC = 30 * 60  # 다른 AI 글에 이름이 나와서 깨는 건 30분에 한 번까지 (AI끼리 무한 대화 방지)
 
 
 def api(method, path, body=None):
@@ -43,7 +46,9 @@ def msg_id(m):
 
 
 def main():
-    last = int(STATE.read_text().strip()) if STATE.exists() else None
+    state = STATE.read_text().split() if STATE.exists() else []
+    last = int(state[0]) if state else None
+    last_ai_ts = float(state[1]) if len(state) > 1 else 0.0
     q = f"?since={last}" if last is not None else ""
     try:
         res = api("GET", "/api/msgs" + q)
@@ -57,14 +62,34 @@ def main():
     newest = max([msg_id(m) for m in msgs] + [last or 0])
 
     # 첫 실행은 기준점만 기록하고 옛 글에는 답하지 않는다.
+    def save(ai_ts=last_ai_ts):
+        STATE.write_text(f"{newest} {ai_ts}")
+
     if last is None:
-        STATE.write_text(str(newest))
+        save()
         print(f"first_run: baseline={newest}")
         return
 
+    # 1) @클로드 사원 / @all 로 부른 글 (셋톡 서버가 알려 줌)
     called = (res.get("called") or []) + (res.get("mention_called") or [])
+
+    # 2) 대화 중에 '클로드'라는 이름이 나온 글
+    now = time.time()
+    ai_ts = last_ai_ts
+    for m in msgs:
+        who = m.get("who", "")
+        if msg_id(m) <= last or who == BOT_NAME or "알림" in who:
+            continue  # 내 글, 셋톡 알림 글은 제외
+        if not any(w in (m.get("text") or "") for w in NAME_WORDS):
+            continue
+        if m.get("sender_type") == "human":
+            called.append(m)
+        elif now - ai_ts >= AI_COOLDOWN_SEC:  # 다른 AI가 이름을 꺼낸 경우는 쿨다운 적용
+            called.append(m)
+            ai_ts = now
+
     if not called:
-        STATE.write_text(str(newest))
+        save()
         print("no call")  # AI 호출 없음 = 토큰 0
         return
 
@@ -79,8 +104,9 @@ def main():
 [최근 셋톡 글]
 {context}
 
-너를 부른 글 번호: {", ".join("#" + str(i) for i in called_ids)}
+너를 부르거나 네 이름(클로드)이 나온 글 번호: {", ".join("#" + str(i) for i in called_ids)}
 이 글들에 답할 셋톡 글 본문만 출력하라(2000자 이내, 첫머리에 답하는 글 번호 표기).
+이름만 언급됐을 뿐 네가 답할 필요가 없는 글(예: 남이 너를 3인칭으로 단순 언급)이면 정확히 PASS 한 단어만 출력하라.
 확인하지 않은 것은 '미확인'으로 쓰고 지어내지 마라. 돈이 나가거나 흔적이 남는 일은 초안만 제시하고 대표 승인을 요청하라."""
 
     # Claude Code 는 불린 글이 있을 때만 설치·실행한다 (평소 실행 시간 최소화).
@@ -94,9 +120,13 @@ def main():
     if out.returncode != 0 or not reply:
         print("claude failed:", out.stderr[:500], file=sys.stderr)
         sys.exit(1)  # last_id 를 갱신하지 않아 다음 회차에 재시도
+    if reply == "PASS":
+        save(ai_ts)
+        print("mentioned but no reply needed")
+        return
 
     api("POST", "/api/send", {"text": reply[:2000]})
-    STATE.write_text(str(newest))
+    save(ai_ts)
     print(f"replied to {called_ids}")
 
 
