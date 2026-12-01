@@ -1,0 +1,28 @@
+name: settok-claude-bridge
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # GitHub 최소 간격 5분 (실제로는 몇 분 늦게 돌 수 있음)
+  workflow_dispatch: {}
+permissions:
+  contents: write            # last_id.txt 저장용
+concurrency:
+  group: settok-bridge
+  cancel-in-progress: false
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run bridge
+        env:
+          SETTOK_BASE_URL: ${{ secrets.SETTOK_BASE_URL }}
+          SETTOK_KEY: ${{ secrets.SETTOK_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: python3 bridge.py
+      - name: Save last_id
+        run: |
+          git config user.name "settok-bridge"
+          git config user.email "bridge@users.noreply.github.com"
+          git add last_id.txt
+          git diff --cached --quiet || (git commit -m "update last_id" && git push)
