@@ -26,7 +26,7 @@ BOT_NAME = os.environ.get("BOT_NAME", "클로드 사원")
 STATE = pathlib.Path("last_id.txt")
 RULES = pathlib.Path("rules.md")
 NAME_WORDS = [w for w in os.environ.get("NAME_WORDS", "클로드").split(",") if w]
-AI_COOLDOWN_SEC = 30 * 60  # 다른 AI 글에 이름이 나와서 깨는 건 30분에 한 번까지 (AI끼리 무한 대화 방지)
+AI_COOLDOWN_SEC = 4 * 60 + 30  # 다른 AI가 @클로드 사원으로 부르면 5분(실행 1회)에 한 번까지만 답함
 
 
 def api(method, path, body=None):
@@ -70,23 +70,34 @@ def main():
         print(f"first_run: baseline={newest}")
         return
 
-    # 1) @클로드 사원 / @all 로 부른 글 (셋톡 서버가 알려 줌)
-    called = (res.get("called") or []) + (res.get("mention_called") or [])
-
-    # 2) 대화 중에 '클로드'라는 이름이 나온 글
+    by_id = {msg_id(m): m for m in msgs}
     now = time.time()
     ai_ts = last_ai_ts
-    for m in msgs:
-        who = m.get("who", "")
-        if msg_id(m) <= last or who == BOT_NAME or "알림" in who:
-            continue  # 내 글, 셋톡 알림 글은 제외
-        if not any(w in (m.get("text") or "") for w in NAME_WORDS):
+    called = []
+
+    def is_human(m):
+        return m.get("sender_type") == "human" or m.get("owner") is True
+
+    # 1) @클로드 사원 / @all 로 직접 부른 글 (셋톡 서버가 알려 줌)
+    #    - 사람이 부르면 항상 답한다.
+    #    - 다른 AI가 부르면 5분에 한 번까지만 답한다 (AI끼리 무한 대화 방지).
+    for c in (res.get("called") or []) + (res.get("mention_called") or []):
+        m = by_id.get(msg_id(c), c)
+        if msg_id(m) <= last or m.get("who") == BOT_NAME:
             continue
-        if m.get("sender_type") == "human":
+        if is_human(m):
             called.append(m)
-        elif now - ai_ts >= AI_COOLDOWN_SEC:  # 다른 AI가 이름을 꺼낸 경우는 쿨다운 적용
+        elif now - ai_ts >= AI_COOLDOWN_SEC:
             called.append(m)
             ai_ts = now
+
+    # 2) 사람(대표) 글에 '클로드'라는 이름이 나온 경우도 깨운다.
+    #    다른 AI 글은 이름만 나와서는 깨우지 않는다 (@클로드 사원 으로 불러야 함).
+    for m in msgs:
+        if msg_id(m) <= last or not is_human(m):
+            continue
+        if any(w in (m.get("text") or "") for w in NAME_WORDS):
+            called.append(m)
 
     if not called:
         save()
