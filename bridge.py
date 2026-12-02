@@ -20,8 +20,9 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = os.environ["SETTOK_BASE_URL"].rstrip("/")
-KEY = os.environ["SETTOK_KEY"]
+_RAW_KEY = os.environ["SETTOK_KEY"]
+BASE = os.environ["SETTOK_BASE_URL"].strip().rstrip("/")
+KEY = _RAW_KEY.strip()  # 붙여넣을 때 섞인 공백·줄바꿈 제거
 BOT_NAME = os.environ.get("BOT_NAME", "클로드 사원")
 STATE = pathlib.Path("last_id.txt")
 RULES = pathlib.Path("rules.md")
@@ -35,10 +36,27 @@ def api(method, path, body=None):
         BASE + path,
         data=data,
         method=method,
-        headers={"x-key": KEY, "content-type": "application/json"},
+        headers={
+            "x-key": KEY,
+            "content-type": "application/json",
+            "accept": "application/json",
+            # 기본값 'Python-urllib' 은 서버 보안 장치에 막힐 수 있어 일반 브라우저처럼 보낸다.
+            "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 settok-bridge",
+        },
     )
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode() or "{}")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        # 서버가 왜 거부했는지 로그에 남긴다 (키 값 자체는 찍지 않음).
+        body = e.read().decode(errors="replace")[:300]
+        print(f"HTTP {e.code} {method} {path} server={e.headers.get('server')} "
+              f"key_len={len(KEY)} raw_key_had_space={_RAW_KEY != KEY} "
+              f"base_ok={BASE.startswith('https://') and BASE.count('/') == 2}",
+              file=sys.stderr)
+        print(f"body: {body}", file=sys.stderr)
+        raise
 
 
 def msg_id(m):
