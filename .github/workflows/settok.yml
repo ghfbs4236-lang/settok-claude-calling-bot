@@ -1,7 +1,7 @@
 name: settok-claude-bridge
 on:
-  schedule:
-    - cron: "*/5 * * * *"   # GitHub 최소 간격 5분 (실제로는 몇 분 늦게 돌 수 있음)
+  # 실행은 cron-job.org 가 5분마다 workflow_dispatch API 를 호출해서 시킨다.
+  # (GitHub 자체 schedule 은 1~2시간씩 밀려서 쓰지 않음)
   workflow_dispatch: {}
 permissions:
   contents: write            # last_id.txt 저장용
