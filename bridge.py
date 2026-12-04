@@ -109,13 +109,24 @@ def main():
             called.append(m)
             ai_ts = now
 
-    # 2) 사람(대표) 글에 '클로드'라는 이름이 나온 경우도 깨운다.
-    #    다른 AI 글은 이름만 나와서는 깨우지 않는다 (@클로드 사원 으로 불러야 함).
+    # 2) 직접 텍스트 감지:
+    #    - 사람(대표) 글: '클로드'라는 이름만 나와도 깨운다.
+    #    - 다른 AI 글: '@클로드' 또는 '@all' 로 직접 불렀을 때만 쿨다운을 지켜 깨운다.
+    #      (셋톡 서버의 mention_called 가 AI 발신 글에 비어 있는 경우를 보완)
+    already = {msg_id(c) for c in called}
     for m in msgs:
-        if msg_id(m) <= last or not is_human(m):
+        mid = msg_id(m)
+        if mid <= last or mid in already or m.get("who") == BOT_NAME:
             continue
-        if any(w in (m.get("text") or "") for w in NAME_WORDS):
+        text = m.get("text") or ""
+        if is_human(m):
+            if any(w in text for w in NAME_WORDS):
+                called.append(m)
+                already.add(mid)
+        elif ("@클로드" in text or "@all" in text) and (now - ai_ts >= AI_COOLDOWN_SEC):
             called.append(m)
+            already.add(mid)
+            ai_ts = now
 
     if not called:
         save()
@@ -123,9 +134,22 @@ def main():
         return
 
     called_ids = sorted({msg_id(c) for c in called})
-    context = "\n".join(
-        f"#{msg_id(m)} {m.get('who', '?')}: {m.get('text', '')}" for m in msgs
-    )
+    # 최근 약 30건의 대화 흐름을 함께 읽어 앞뒤 맥락을 놓치지 않게 한다.
+    history_since = max(0, newest - 30)
+    try:
+        hist_res = api("GET", f"/api/msgs?since={history_since}")
+        hist_msgs = hist_res.get("msgs") or hist_res.get("messages") or msgs
+    except Exception:
+        hist_msgs = msgs
+    called_set = set(called_ids)
+    context_lines = []
+    for m in hist_msgs[-30:]:
+        mid = msg_id(m)
+        txt = m.get("text", "")
+        if mid not in called_set and len(txt) > 500:
+            txt = txt[:500] + "...(중략)"
+        context_lines.append(f"#{mid} {m.get('who', '?')}: {txt}")
+    context = "\n".join(context_lines)
     rules = RULES.read_text() if RULES.exists() else ""
     prompt = f"""너는 셋톡 방의 '{BOT_NAME}'이다. 아래 규칙을 반드시 지켜라.
 {rules}
